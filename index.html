@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0a1321">
+<title>Between the Pipes | Goalie Simulator</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#09121f;color:#eef4fb}
+body{margin:0;background:radial-gradient(ellipse at top,#1b304a,#09121f 65%);min-height:100vh}
+main{max-width:1260px;margin:auto;padding:26px 22px}
+header,.scoreboard,.map-head,.position,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{margin-bottom:20px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(27px,5vw,44px);letter-spacing:-.05em;line-height:1.1}
+h2{font-size:16px}
+.eyebrow,.scoreboard,.overlay,.view-label{font-size:11px;font-weight:800;letter-spacing:.13em}
+.eyebrow{color:#fbd561;margin-bottom:6px}
+.scoreboard span{min-width:64px;color:#adc3da;text-align:center;background:#12243a;border:1px solid #31465e;border-radius:10px;padding:7px}
+.scoreboard b{display:block;color:white;font-size:22px}
+.layout{display:grid;grid-template-columns:minmax(0,2.35fr) minmax(258px,1fr);gap:16px}
+.viewport{position:relative;overflow:hidden;border:1px solid #44617e;border-radius:15px;background:#26394b}
+canvas{display:block;width:100%;height:auto}
+.overlay{position:absolute;inset:12px 12px auto;display:flex;justify-content:space-between;gap:6px;pointer-events:none}
+.overlay span,.view-label{background:#0a1426e8;border:1px solid #587088;color:#fff;padding:6px 8px;border-radius:6px}
+.view-label{position:absolute;bottom:9px;left:10px;color:#c8d8eb}
+.feedback{margin:10px 0;min-height:63px;padding:11px 13px;background:#12243a;border:1px solid #31465e;border-radius:9px;line-height:1.4}
+button{font:inherit;font-weight:750;cursor:pointer;border:1px solid #456079;border-radius:8px;padding:10px 12px;background:#203850;color:white;touch-action:none;user-select:none}
+button:focus-visible,input:focus-visible{outline:3px solid #ffd353;outline-offset:2px}
+button:active,button.held{background:#436481}
+button:disabled{opacity:.45;cursor:default}
+#release{background:#ffcf43;border-color:#ffcf43;color:#101d2f}
+.actions>*{flex:1}
+aside{align-self:start;background:#102035;border:1px solid #31465e;padding:13px;border-radius:15px}
+.toggle,.position,.controls,.hint{font-size:13px;color:#c1d2e5}
+.toggle{white-space:nowrap;display:flex;align-items:center;gap:5px}
+input{accent-color:#ffd353}
+#map{margin:10px 0;border-radius:8px;background:#d9e9f1}
+.position b{color:#fff;margin-left:4px}
+.movement{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:10px 0}
+.hint{margin-top:10px;color:#ffe491}
+.controls{margin-top:8px;line-height:1.4}
+@media(max-width:740px){main{padding:13px 10px}.layout{grid-template-columns:1fr;gap:11px}header{margin-bottom:10px}.feedback{min-height:0;font-size:14px}.view-label,.overlay{font-size:9px}.overlay{inset:7px 7px auto}aside{display:grid;grid-template-columns:minmax(0,.85fr) minmax(0,1.15fr);gap:7px 10px}.map-head,.hint,.controls{grid-column:1/-1}#map{grid-column:1;grid-row:2/4;margin:0;align-self:center}.position{grid-column:2;flex-wrap:wrap;gap:3px}.movement{grid-column:2;margin:0}.movement button{font-size:12px;padding:8px 4px}}
+</style>
+
+</head>
+<body>
+<main>
+  <header><div><p class="eyebrow">GOALTENDING SIMULATOR</p><h1>Between the Pipes</h1></div>
+    <div class="scoreboard"><span>SHOTS <b id="shots">0</b></span><span>SAVES <b id="saves">0</b></span></div></header>
+  <div class="layout">
+    <section aria-label="First-person goalie view">
+      <div class="viewport">
+        <canvas id="rink" width="960" height="540" aria-label="Goalie view of the shooter and puck"></canvas>
+        <div class="overlay"><span id="scenario"></span><span id="phase">TRACKING</span></div>
+        <div class="view-label">GOALIE CAM</div>
+      </div>
+      <div class="feedback" aria-live="polite" id="feedback">Track the puck. Set your angle and depth before the release.</div>
+      <div class="actions"><button id="release">Face the shot</button><button id="next" disabled>Next shooter</button></div>
+    </section>
+    <aside>
+      <div class="map-head"><h2>Crease view</h2><label class="toggle"><input id="guide" type="checkbox"> Practice guide</label></div>
+      <canvas id="map" width="360" height="270" aria-label="Overhead crease and shooter position"></canvas>
+      <div class="position"><span>Lateral <b id="lateral">Center</b></span><span>Depth <b id="depth">5.0 ft</b></span></div>
+      <div class="movement" aria-label="Goalie movement">
+        <button type="button" data-move="left" aria-keyshortcuts="ArrowLeft">← Left</button>
+        <button type="button" data-move="right" aria-keyshortcuts="ArrowRight">Right →</button>
+        <button type="button" data-move="out" aria-keyshortcuts="ArrowUp">↑ Challenge</button>
+        <button type="button" data-move="in" aria-keyshortcuts="ArrowDown">↓ Retreat</button>
+      </div>
+      <p class="hint" id="hint"></p>
+      <p class="controls">Hold the buttons or arrow keys to move. Space faces the shot or loads the next shooter.</p>
+    </aside>
+  </div>
+</main>
+<script>
+'use strict';
+
+const byId = id => document.getElementById(id);
+const rink = byId('rink').getContext('2d');
+const map = byId('map').getContext('2d');
+const W = 960;
+const H = 540;
+const EYE = 4.45;
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const mix = (a, b, t) => a + (b - a) * t;
+
+const plays = [
+  { name: 'High slot', start: 30, end: 23, lane: 10, depth: 6, hint: 'Follow the puck as the shooter cuts toward the middle.' },
+  { name: 'Close-range rush', start: 24, end: 14, lane: 9, depth: 3.5, hint: 'Hold a little deeper as the shooter closes in.' },
+  { name: 'Point shot', start: 61, end: 51, lane: 16, depth: 7.5, hint: 'Step out to take away more net on a clear shot.' },
+  { name: 'Wide-angle rush', start: 29, end: 18, lane: 17, depth: 4.5, hint: 'Move across with the puck and protect the short side.' }
+];
+const game = { round: 0, shots: 0, saves: 0, x: 0, depth: 5, phase: 'track', clock: 0, elapsed: 0 };
+const held = new Map();
+const movementButtons = [...document.querySelectorAll('[data-move]')];
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function player() {
+  const play = plays[game.round % plays.length];
+  const sign = game.round % 2 ? -1 : 1;
+  const t = clamp(game.clock / 6, 0, 1);
+  const progress = t * (2 - t);
+  const x = sign * mix(play.lane, play.lane * .46, progress);
+  const z = mix(play.start, play.end, progress);
+  const stride = t < 1 && game.phase === 'track' ? Math.sin(game.clock * 8) : 0;
+  return { x, z, sign, stride, puck: [x - sign * 2.35, .13, z - 1.65] };
+}
+
+function project(point) {
+  const [x, y, z] = point;
+  const dx = x - game.x;
+  const dz = z - game.depth;
+  const forward = dx * game.sin + dz * game.cos;
+  if (forward < .45) return null;
+  const horizontal = dx * game.cos - dz * game.sin;
+  const focal = game.focal / forward;
+  return [W / 2 + horizontal * focal, 188 + (EYE - y) * focal, focal];
+}
+
+function polygon(ctx, points, color, stroke, width = 1) {
+  if (points.some(point => !point)) return;
+  ctx.beginPath();
+  points.forEach(([x,y], i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+  ctx.closePath();
+  if (color) { ctx.fillStyle = color; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
+}
+
+function line(ctx, points, color, width) {
+  ctx.beginPath();
+  let start = true;
+  for (const point of points) {
+    if (!point) { start = true; continue; }
+    const [x,y] = point;
+    if (start) ctx.moveTo(x,y);
+    else ctx.lineTo(x,y);
+    start = false;
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+
+function ellipse(ctx, x, y, rx, ry, color, stroke, width = 1) {
+  ctx.beginPath();
+  ctx.ellipse(x,y,rx,ry,0,0,Math.PI*2);
+  ctx.fillStyle = color;
+  ctx.fill();
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = width; ctx.stroke(); }
+}
+
+function arena() {
+  const sky = rink.createLinearGradient(0,0,0,260);
+  sky.addColorStop(0,'#101a27');
+  sky.addColorStop(.72,'#304459');
+  sky.addColorStop(1,'#758a9a');
+  rink.fillStyle = sky;
+  rink.fillRect(0,0,W,H);
+  for (let i = -2; i < 12; i++) {
+    const x = i*116 - game.yaw*125;
+    const light = rink.createRadialGradient(x,34,3,x,34,41);
+    light.addColorStop(0,'#f5fdffd5');
+    light.addColorStop(1,'#e4f7ff00');
+    rink.fillStyle = light;
+    rink.fillRect(x-41,0,82,80);
+    rink.fillStyle = '#dbeaf6';
+    rink.fillRect(x-12,30,24,4);
+  }
+  for (let row=0; row<5; row++) {
+    rink.fillStyle = row%2 ? '#203548' : '#16273a';
+    rink.fillRect(0,85+17*row,W,14);
+    for (let i=0;i<64;i++) {
+      rink.fillStyle = ['#476781','#2e465f','#597185','#273c52'][(i*7+row*3)%4];
+      rink.fillRect(i*16-12+(row%2)*8,92+17*row,8,6);
+    }
+  }
+  const ice = rink.createLinearGradient(0,161,0,H);
+  ice.addColorStop(0,'#aac9dc');
+  ice.addColorStop(.48,'#deedf4');
+  ice.addColorStop(1,'#f5fbff');
+  rink.fillStyle=ice;
+  rink.fillRect(0,164,W,H-164);
+
+  const far = 169;
+  const near = game.depth+2;
+  for (const x of [-42.5,42.5]) {
+    for (let z=far; z>near; z-=4) {
+      const front = Math.max(near,z-4);
+      board([x,z],[x,front]);
+    }
+  }
+  for (let x=-42.5; x<42.5; x+=5) board([x,far],[Math.min(x+5,42.5),far]);
+
+  for (const [z,color,width] of [[64,'#315a9f',1],[89,'#a03746',.6],[114,'#315a9f',1],[153,'#aa4754',.3]]) {
+    polygon(rink,[[-42.5,0,z],[-42.5,0,z+width],[42.5,0,z+width],[42.5,0,z]].map(project),color);
+  }
+  for (const z of [20,153]) for (const x of [-22,22]) {
+    const ring = Array.from({length:65},(_,i)=>{
+      const angle=i*Math.PI/32;
+      return project([x+15*Math.cos(angle),.03,z+15*Math.sin(angle)]);
+    });
+    line(rink,ring,'#a64e5d',2);
+    const center=project([x,0,z]);
+    if(center) ellipse(rink,center[0],center[1],Math.min(22,center[2]*.45),Math.min(7,center[2]*.11),'#ac4d5d');
+  }
+  drawFarNet();
+  for (let i=0;i<110;i++) {
+    const x=((i*41.37)%82)-41;
+    const z=game.depth+4+(i*19.73)%145;
+    line(rink,[[x,0,z],[x+.23,0,z+1.3]].map(project),i%2?'#617f9425':'#ffffff65',.8);
+  }
+}
+
+function drawFarNet() {
+  const post = 154;
+  const back = 157.3;
+  const front = [[-3,0,post],[-3,4,post],[3,4,post],[3,0,post]];
+  polygon(rink,[[-3,0,post],[-2.6,0,back],[2.6,0,back],[3,0,post]].map(project),'#66869650');
+  polygon(rink,[[-3,4,post],[-2.6,3.4,back],[2.6,3.4,back],[3,4,post]].map(project),'#e6edf0','#aabac8');
+  for (let x=-2.6;x<=2.6;x+=.52) line(rink,[[x,0,back],[x,3.4,back]].map(project),'#8c9fab',.65);
+  for (let y=.4;y<3.4;y+=.4) line(rink,[[-2.6,y,back],[2.6,y,back]].map(project),'#8c9fab',.65);
+  line(rink,front.map(project),'#b73640',2);
+}
+
+function board(a,b) {
+  const pane = (low,high,color,stroke) => polygon(rink,[
+    [a[0],low,a[1]],[b[0],low,b[1]],[b[0],high,b[1]],[a[0],high,a[1]]
+  ].map(project),color,stroke);
+  pane(3.5,10,'#9cbbc31c','#8ea7b35e');
+  pane(0,3.5,'#e7edf1','#96aeb9');
+  pane(0,.38,'#dba829');
+  pane(3.35,3.52,'#a83b41');
+}
+
+function drawSkater(skater) {
+  const {x,z,sign,stride}=skater;
+  const p=project([x,0,z]);
+  if (!p) return;
+  const [sx,sy,scale]=p;
+  const windup = game.phase === 'windup' ? Math.sin(Math.PI*clamp(game.elapsed/.65,0,1)) : 0;
+  const follow = game.phase === 'flight' ? 1-clamp(game.elapsed/.7,0,1) : 0;
+  const lean = sign * (.2 + .31*windup-.25*follow);
+  rink.save();
+  rink.translate(sx,sy);
+  rink.scale(scale,scale);
+  ellipse(rink,0,.04,1.85,.26,'#263c5260');
+  const limb = (points,outer,inner,width) => {
+    line(rink,points,outer,width);
+    line(rink,points,inner,width*.76);
+  };
+  const shade = rink.createLinearGradient(-1.1,0,1.2,0);
+  shade.addColorStop(0,'#8e370d');
+  shade.addColorStop(.48,'#e38528');
+  shade.addColorStop(1,'#b54913');
+  rink.lineCap='round';
+  rink.lineJoin='round';
+  for (const side of [-1,1]) {
+    const foot = side*(.78+.23*stride);
+    limb([[side*.52,-2.6],[side*.88,-1.38],[foot,-.31]],'#182730','#263d4b',.65);
+    line(rink,[[side*.89,-1.25],[foot,-.42]],'#e8d9ab',.4);
+    line(rink,[[side*.88,-1.18],[foot,-.6]],'#a44a20',.26);
+    line(rink,[[foot-.23,-.24],[foot+.32,-.24]],'#121d26',.28);
+    line(rink,[[foot-.25,-.08],[foot+.35,-.08]],'#b7cdd6',.07);
+  }
+  polygon(rink,[[-.94,-2.38],[-1.06+lean,-3.9],[-.53+lean,-4.43],[.62+lean,-4.43],[1.06+lean,-3.93],[.91,-2.43]],shade,'#713410',.09);
+  polygon(rink,[[-.96,-2.68],[.93,-2.68],[.9,-2.48],[-.94,-2.48]],'#e9ce92');
+  polygon(rink,[[lean-.48,-4.41],[lean+.53,-4.41],[lean+.16,-4.06],[lean-.11,-4.06]],'#243647');
+  const glove=[-sign*(1.18-.28*follow),-2.83-.51*windup];
+  const other=[sign*.65,-3.13+.13*follow];
+  limb([[lean-sign*.89,-3.97],[-sign*1.26,-3.43],glove],'#883c15','#ce6a20',.45);
+  limb([[lean+sign*.87,-3.96],[sign*1.13,-3.48],other],'#883c15','#e18a34',.46);
+  ellipse(rink,glove[0],glove[1],.23,.19,'#182838');
+  ellipse(rink,other[0],other[1],.23,.18,'#182838');
+  ellipse(rink,lean,-4.65,.31,.33,'#bd9c7a');
+  ellipse(rink,lean,-4.87,.4,.34,'#152633','#637b86',.05);
+  line(rink,[[lean-.35,-4.77],[lean+.34,-4.77]],'#c0d9e5',.07);
+  line(rink,[[lean-.21,-4.59],[lean+.2,-4.59]],'#263742',.05);
+  rink.restore();
+  const grip=[sx+glove[0]*scale,sy+glove[1]*scale];
+  const blade=project([skater.puck[0]+sign*1.6*windup+sign*follow,.17+windup*.8,skater.puck[2]]);
+  if(blade){
+    line(rink,[grip,blade,[blade[0]-sign*scale*.51,blade[1]+scale*.06]],'#233749',Math.max(2,scale*.11));
+    line(rink,[grip,[mix(grip[0],blade[0],.42),mix(grip[1],blade[1],.42)]],'#8da1ab',Math.max(1,scale*.04));
+  }
+}
+
+function drawPuck(point) {
+  const p=project(point);
+  if(!p) return;
+  const [x,y,scale]=p;
+  const shadow=project([point[0],0,point[2]]);
+  const size=clamp(scale*.16,5.5,23);
+  if(shadow) ellipse(rink,shadow[0],shadow[1]+3,size*1.2,size*.36,'#2b435269');
+  ellipse(rink,x,y,size,size*.57,'#06111c','#fff',1.15);
+  line(rink,[[x-size*.46,y-size*.15],[x+size*.28,y-size*.29]],'#516373',1);
+}
+
+function equipment() {
+  const gradient=rink.createLinearGradient(0,410,0,540);
+  gradient.addColorStop(0,'#e6eafa');
+  gradient.addColorStop(.56,'#a1b3c4');
+  gradient.addColorStop(1,'#53657d');
+  polygon(rink,[[0,413],[42,422],[91,455],[118,508],[85,540],[0,540]],gradient,'#152437',5);
+  polygon(rink,[[0,445],[45,457],[87,491],[95,518],[45,527],[0,506]],'#1e344e','#879caa',2);
+  for(let i=0;i<4;i++) line(rink,[[5+i*12,430+i*7],[36+i*13,465+i*6]],'#edf4f5',2);
+  polygon(rink,[[960,445],[915,449],[878,479],[855,522],[891,540],[960,540]],gradient,'#18283b',5);
+  polygon(rink,[[960,476],[914,472],[880,503],[874,527],[916,529],[960,506]],'#253e5a','#96a8b7',2);
+  line(rink,[[935,508],[830,537],[695,539]],'#e2d2aa',12);
+  line(rink,[[935,503],[830,532],[695,534]],'#28394c',3);
+  const vignette=rink.createRadialGradient(480,264,167,480,264,555);
+  vignette.addColorStop(0,'#10213800');
+  vignette.addColorStop(1,'#0e1b3770');
+  rink.fillStyle=vignette;
+  rink.fillRect(0,0,W,H);
+}
+
+function drawMap(skater, puck) {
+  const pt=(x,z)=>[180+x*3.8,245-z*3.53];
+  map.fillStyle='#dcebf4';
+  map.fillRect(0,0,360,270);
+  map.strokeStyle='#9cb7c8';
+  map.lineWidth=2;
+  map.strokeRect(17,-6,326,262);
+  line(map,[pt(-42,0),pt(42,0)],'#ae525f',2);
+  map.beginPath();
+  map.ellipse(...pt(0,0),18,18,0,Math.PI,2*Math.PI);
+  map.fillStyle='#89b8d3';
+  map.fill();
+  line(map,[pt(-3,0),pt(-3,-3),pt(3,-3),pt(3,0)],'#8b2837',3);
+  if(byId('guide').checked || game.phase==='result'){
+    const guide = game.result ? game.result.release : skater.puck;
+    const targetDepth=plays[game.round%plays.length].depth;
+    const targetX=guide[0]*targetDepth/guide[2];
+    polygon(map,[pt(-3,0),pt(3,0),pt(guide[0],guide[2])],'#e4bc4b58');
+    line(map,[pt(0,0),pt(guide[0],guide[2])],'#746324',1.5);
+    ellipse(map,...pt(targetX,targetDepth),8,8,'#baf2ca','#23744d',2);
+  }
+  ellipse(map,...pt(skater.x,skater.z),6,6,'#d57721','#70451f');
+  if(puck) ellipse(map,...pt(puck[0],puck[2]),4,4,'#16283c','#fff');
+  ellipse(map,...pt(game.x,game.depth),6,6,'#1554a4','#fff',1.5);
+}
+
+function arrangeCamera(skater) {
+  const [x,,z]=skater.puck;
+  const dx=x-game.x;
+  const dz=z-game.depth;
+  game.yaw=Math.atan2(dx,dz)*.83;
+  game.sin=Math.sin(game.yaw);
+  game.cos=Math.cos(game.yaw);
+  game.focal=Math.min(515, 69*(dx*game.sin+dz*game.cos),
+    65*((skater.x-game.x)*game.sin+(skater.z-game.depth)*game.cos));
+}
+
+function flightPosition(t) {
+  const {release,goal}=game.result;
+  return [
+    mix(release[0],goal[0],t),
+    mix(release[1],goal[1],t)+.63*Math.sin(Math.PI*t),
+    mix(release[2],0,t)
+  ];
+}
+
+function setPhase(phase) {
+  game.phase=phase;
+  game.elapsed=0;
+  byId('phase').textContent={track:'TRACKING',windup:'WINDUP',flight:'PUCK IN FLIGHT',result:'SHOT COMPLETE'}[phase];
+  byId('release').disabled=phase!=='track';
+  byId('next').disabled=phase!=='result';
+  updateControls();
+}
+
+function faceShot() {
+  if(game.phase!=='track') return;
+  const skater=player();
+  const side=Math.random()<.5?-1:1;
+  game.result={release:skater.puck,goal:[side*(1.85+Math.random()*.8),.28+Math.random()*2.15,0]};
+  setPhase('windup');
+  byId('feedback').textContent='The shooter is loading up. Make your final adjustment.';
+}
+
+function next() {
+  if(game.phase!=='result') return;
+  game.round++;
+  game.clock=0;
+  game.x=0;
+  game.depth=5;
+  game.result=null;
+  setPhase('track');
+  renderPlay();
+  updatePosition();
+  byId('feedback').textContent='Track the puck. Set your angle and depth before the release.';
+}
+
+function renderPlay() {
+  const play=plays[game.round%plays.length];
+  byId('scenario').textContent=play.name.toUpperCase();
+  byId('hint').textContent=play.hint;
+}
+
+function finishShot(impact) {
+  const {release}=game.result;
+  const depth=game.depth;
+  const lineX=release[0]*depth/release[2];
+  const angleError=game.x-lineX;
+  const depthError=depth-plays[game.round%plays.length].depth;
+  // Estimate the blocking profile at the goalie's depth.
+  const halfWidth=impact[1]<.95?2.25:impact[1]<1.8?1.71:1.28;
+  const saved=Math.abs(impact[0]-game.x)<=halfWidth;
+  game.result.saved=saved;
+  game.result.impact=impact;
+  game.shots++;
+  if(saved) game.saves++;
+  byId('shots').textContent=game.shots;
+  byId('saves').textContent=game.saves;
+  const angle=Math.abs(angleError)<.55?'On angle':`${Math.abs(angleError).toFixed(1)} ft too far ${angleError<0?'left':'right'}`;
+  const depthNote=Math.abs(depthError)<.6?'Depth on target':`${Math.abs(depthError).toFixed(1)} ft too ${depthError<0?'deep':'far out'}`;
+  const corner=game.result.goal[0]<0?'left':'right';
+  setPhase('result');
+  byId('phase').textContent=saved?'SAVE':'GOAL';
+  byId('feedback').textContent=`${saved?'Save':'Goal'} on a shot to your ${corner}. ${angle}. ${depthNote}.`;
+  if(document.activeElement===byId('release')) byId('next').focus();
+}
+
+function updatePosition() {
+  byId('lateral').textContent=Math.abs(game.x)<.05?'Center':`${Math.abs(game.x).toFixed(1)} ft ${game.x<0?'L':'R'}`;
+  byId('depth').textContent=`${game.depth.toFixed(1)} ft`;
+}
+
+function updateControls() {
+  movementButtons.forEach(button=>{
+    button.disabled=game.phase==='result';
+    button.classList.toggle('held',!button.disabled&&[...held.values()].includes(button.dataset.move));
+  });
+}
+
+function move(dt) {
+  if(game.phase==='result'||!held.size) return;
+  const active=new Set(held.values());
+  const sideways=Number(active.has('right'))-Number(active.has('left'));
+  const forward=Number(active.has('out'))-Number(active.has('in'));
+  game.x=clamp(game.x+sideways*6.7*dt,-13,13);
+  game.depth=clamp(game.depth+forward*5*dt,1,10);
+  updatePosition();
+}
+
+const keys={ArrowLeft:'left',ArrowRight:'right',ArrowUp:'out',ArrowDown:'in',a:'left',d:'right',w:'out',s:'in'};
+document.addEventListener('keydown', event=>{
+  if(event.target.matches('input')||event.altKey||event.metaKey||event.ctrlKey) return;
+  if(event.code==='Space'&&event.target.matches('button')) return;
+  if(event.code==='Space'){
+    event.preventDefault();
+    if(!event.repeat) game.phase==='result'?next():faceShot();
+  }
+  if(!keys[event.key]) return;
+  event.preventDefault();
+  held.set(event.code,keys[event.key]);
+  updateControls();
+});
+document.addEventListener('keyup',event=>{held.delete(event.code);updateControls();});
+window.addEventListener('blur',()=>{held.clear();updateControls();});
+movementButtons.forEach(button=>{
+  button.addEventListener('pointerdown',event=>{
+    if(event.button!==0) return;
+    button.setPointerCapture(event.pointerId);
+    held.set(event.pointerId,button.dataset.move);
+    move(.045);
+    updateControls();
+  });
+  for(const type of ['pointerup','pointercancel','lostpointercapture']){
+    button.addEventListener(type,event=>{held.delete(event.pointerId);updateControls();});
+  }
+  button.addEventListener('click',event=>{
+    if(event.detail!==0) return;
+    held.set('button',button.dataset.move);
+    move(.12);
+    held.delete('button');
+  });
+});
+byId('release').addEventListener('click',faceShot);
+byId('next').addEventListener('click',next);
+
+let last;
+function frame(now) {
+  const dt=last===undefined?0:Math.min(.04,(now-last)/1000);
+  last=now;
+  move(dt);
+  game.elapsed+=dt;
+  if(game.phase==='track'&&!reducedMotion) game.clock=Math.min(6,game.clock+dt);
+  const skater=player();
+  let puck=skater.puck;
+  let trail=null;
+  if(game.phase==='windup'&&game.elapsed>=.65) setPhase('flight');
+  if(game.phase==='flight'){
+    const releaseDepth=game.result.release[2];
+    const flightTime=clamp(releaseDepth/41,.36,1.35);
+    const t=clamp(game.elapsed/flightTime,0,1);
+    puck=flightPosition(t);
+    trail=flightPosition(Math.max(0,t-.065));
+    if(puck[2]<=game.depth){
+      const collision=flightPosition(1-game.depth/releaseDepth);
+      finishShot(collision);
+      puck=null;
+    }
+  }
+  if(game.phase==='result') puck=null;
+  arrangeCamera(skater);
+  arena();
+  drawSkater(skater);
+  equipment();
+  if(puck&&trail) line(rink,[trail,puck].map(project),'#132e5155',2.4);
+  if(puck) drawPuck(puck);
+  drawMap(skater,puck);
+  requestAnimationFrame(frame);
+}
+
+renderPlay();
+updatePosition();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
